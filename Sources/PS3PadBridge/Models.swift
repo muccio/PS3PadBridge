@@ -127,6 +127,7 @@ enum ActionBinding: Codable, Equatable, Hashable {
     case mouseMiddle
     case scrollUp
     case scrollDown
+    case recenterAndClick
     case key(keyCode: UInt16, label: String)
 
     var displayName: String {
@@ -137,6 +138,7 @@ enum ActionBinding: Codable, Equatable, Hashable {
         case .mouseMiddle: return "MMB"
         case .scrollUp: return "ScrollUp"
         case .scrollDown: return "ScrollDown"
+        case .recenterAndClick: return "Center & Lock Camera"
         case .key(_, let label): return label
         }
     }
@@ -212,7 +214,55 @@ struct GameProfile: Codable, Identifiable, Equatable {
     var responseCurve: Double
     var invertY: Bool
     var autoHoldRMBOnRightStick: Bool
+    var cameraEdgeWrap: Bool
     var bindings: [LogicalInput: ActionBinding]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, targetBundleID, leftStickDeadzone, rightStickDeadzone
+        case mouseSensitivity, responseCurve, invertY, autoHoldRMBOnRightStick
+        case cameraEdgeWrap, bindings
+    }
+
+    init(
+        id: UUID,
+        name: String,
+        targetBundleID: String?,
+        leftStickDeadzone: Double,
+        rightStickDeadzone: Double,
+        mouseSensitivity: Double,
+        responseCurve: Double,
+        invertY: Bool,
+        autoHoldRMBOnRightStick: Bool,
+        cameraEdgeWrap: Bool = true,
+        bindings: [LogicalInput: ActionBinding]
+    ) {
+        self.id = id
+        self.name = name
+        self.targetBundleID = targetBundleID
+        self.leftStickDeadzone = leftStickDeadzone
+        self.rightStickDeadzone = rightStickDeadzone
+        self.mouseSensitivity = mouseSensitivity
+        self.responseCurve = responseCurve
+        self.invertY = invertY
+        self.autoHoldRMBOnRightStick = autoHoldRMBOnRightStick
+        self.cameraEdgeWrap = cameraEdgeWrap
+        self.bindings = bindings
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        targetBundleID = try c.decodeIfPresent(String.self, forKey: .targetBundleID)
+        leftStickDeadzone = try c.decode(Double.self, forKey: .leftStickDeadzone)
+        rightStickDeadzone = try c.decode(Double.self, forKey: .rightStickDeadzone)
+        mouseSensitivity = try c.decode(Double.self, forKey: .mouseSensitivity)
+        responseCurve = try c.decode(Double.self, forKey: .responseCurve)
+        invertY = try c.decode(Bool.self, forKey: .invertY)
+        autoHoldRMBOnRightStick = try c.decode(Bool.self, forKey: .autoHoldRMBOnRightStick)
+        cameraEdgeWrap = try c.decodeIfPresent(Bool.self, forKey: .cameraEdgeWrap) ?? true
+        bindings = try c.decode([LogicalInput: ActionBinding].self, forKey: .bindings)
+    }
 
     func binding(for input: LogicalInput) -> ActionBinding {
         bindings[input] ?? .none
@@ -306,10 +356,11 @@ enum PersistenceStore {
             targetBundleID: "com.google.Chrome",
             leftStickDeadzone: 0.15,
             rightStickDeadzone: 0.12,
-            mouseSensitivity: 14.0,
-            responseCurve: 1.6,
+            mouseSensitivity: 10.0,
+            responseCurve: 1.8,
             invertY: false,
             autoHoldRMBOnRightStick: false,
+            cameraEdgeWrap: true,
             bindings: [
                 .lStickUp: .key(keyCode: 13, label: "W"),
                 .lStickDown: .key(keyCode: 1, label: "S"),
@@ -328,7 +379,7 @@ enum PersistenceStore {
                 .l1: .scrollUp,
                 .r1: .scrollDown,
                 .l3: .key(keyCode: 56, label: "Left Shift"),
-                .r3: .none,
+                .r3: .recenterAndClick,
                 .start: .key(keyCode: 53, label: "Esc"),
                 .select: .key(keyCode: 46, label: "M")
             ]

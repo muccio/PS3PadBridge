@@ -11,7 +11,9 @@ final class InputInjector {
     private var middleMouseDown: Bool = false
 
     init() {
-        self.eventSource = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .hidSystemState)
+        source?.localEventsSuppressionInterval = 0.0
+        self.eventSource = source
     }
 
     func setKey(_ keyCode: CGKeyCode, down: Bool) {
@@ -54,27 +56,30 @@ final class InputInjector {
         guard shouldPost else { return }
 
         let loc = currentCursorLocation()
-        let eventType: CGEventType
-        switch (button, down) {
-        case (.left, true): eventType = .leftMouseDown
-        case (.left, false): eventType = .leftMouseUp
-        case (.right, true): eventType = .rightMouseDown
-        case (.right, false): eventType = .rightMouseUp
-        case (.center, true): eventType = .otherMouseDown
-        case (.center, false): eventType = .otherMouseUp
-        @unknown default: return
-        }
-
-        guard let event = CGEvent(
-            mouseEventSource: eventSource,
-            mouseType: eventType,
-            mouseCursorPosition: loc,
-            mouseButton: button
-        ) else { return }
-        event.post(tap: .cghidEventTap)
+        postMouseButtonEvent(button, down: down, at: loc)
     }
 
-    func moveMouse(dx: Double, dy: Double) {
+    /// Warps the cursor to the center of the active display and performs a quick left click
+    /// to re-engage Chrome Pointer Lock (e.g. Amazon Luna / Fortnite) with one controller press.
+    func centerCursorAndClick() {
+        let bounds = activeDisplayBounds(containing: currentCursorLocation())
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        CGWarpMouseCursorPosition(center)
+        postMouseButtonEvent(.left, down: true, at: center)
+        postMouseButtonEvent(.left, down: false, at: center)
+    }
+
+    /// Ensures the cursor starts away from screen edges before Roblox auto-RMB camera dragging begins.
+    func prepareForAutoRMBDrag() {
+        let current = currentCursorLocation()
+        let bounds = activeDisplayBounds(containing: current)
+        let safeRect = bounds.insetBy(dx: 140, dy: 140)
+        if !safeRect.contains(current) {
+            CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY))
+        }
+    }
+
+    func moveMouse(dx: Double, dy: Double, edgeWrap: Bool = true, autoRMBDrag: Bool = false) {
         let deltaX = Int64(dx.rounded())
         let deltaY = Int64(dy.rounded())
         guard deltaX != 0 || deltaY != 0 else { return }
@@ -85,10 +90,42 @@ final class InputInjector {
         let isMiddle = middleMouseDown
         lock.unlock()
 
-        let current = currentCursorLocation()
-        let bounds = desktopBounds()
-        let nextX = min(max(current.x + Double(deltaX), bounds.minX), bounds.maxX - 1.0)
-        let nextY = min(max(current.y + Double(deltaY), bounds.minY), bounds.maxY - 1.0)
+        var current = currentCursorLocation()
+        let activeBounds = activeDisplayBounds(containing: current)
+        let allBounds = desktopBounds()
+
+        var nextX = current.x + Double(deltaX)
+        var nextY = current.y + Double(deltaY)
+
+        if edgeWrap {
+            let center = CGPoint(x: activeBounds.midX, y: activeBounds.midY)
+            if autoRMBDrag && isRight && !isLeft {
+                // Roblox 3rd-person camera: if cursor nears screen edge while dragging RMB,
+                // cleanly release -> warp to center -> re-press RMB for infinite 360-degree turn.
+                let dragSafe = activeBounds.insetBy(dx: 50, dy: 50)
+                if !dragSafe.contains(CGPoint(x: nextX, y: nextY)) {
+                    postMouseButtonEvent(.right, down: false, at: current)
+                    CGWarpMouseCursorPosition(center)
+                    postMouseButtonEvent(.right, down: true, at: center)
+                    current = center
+                    nextX = center.x + Double(deltaX)
+                    nextY = center.y + Double(deltaY)
+                }
+            } else if !isLeft && !isRight && !isMiddle {
+                // Pointer Lock / free camera: prevent cursor from getting pinned at screen edges,
+                // Dock, or Menu Bar so relative deltas never stall.
+                let moveSafe = activeBounds.insetBy(dx: 24, dy: 24)
+                if !moveSafe.contains(CGPoint(x: nextX, y: nextY)) {
+                    CGWarpMouseCursorPosition(center)
+                    current = center
+                    nextX = center.x + Double(deltaX)
+                    nextY = center.y + Double(deltaY)
+                }
+            }
+        }
+
+        nextX = min(max(nextX, allBounds.minX), allBounds.maxX - 1.0)
+        nextY = min(max(nextY, allBounds.minY), allBounds.maxY - 1.0)
         let nextPoint = CGPoint(x: nextX, y: nextY)
 
         // Drag Event Type Switching:
@@ -154,25 +191,51 @@ final class InputInjector {
         }
 
         let loc = currentCursorLocation()
-        if releaseLeft {
-            if let event = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left) {
-                event.post(tap: .cghidEventTap)
-            }
+        if releaseLeft { postMouseButtonEvent(.left, down: false, at: loc) }
+        if releaseRight { postMouseButtonEvent(.right, down: false, at: loc) }
+        if releaseMiddle { postMouseButtonEvent(.center, down: false, at: loc) }
+    }
+
+    private func postMouseButtonEvent(_ button: CGMouseButton, down: Bool, at loc: CGPoint) {
+        let eventType: CGEventType
+        switch (button, down) {
+        case (.left, true): eventType = .leftMouseDown
+        case (.left, false): eventType = .leftMouseUp
+        case (.right, true): eventType = .rightMouseDown
+        case (.right, false): eventType = .rightMouseUp
+        case (.center, true): eventType = .otherMouseDown
+        case (.center, false): eventType = .otherMouseUp
+        @unknown default: return
         }
-        if releaseRight {
-            if let event = CGEvent(mouseEventSource: eventSource, mouseType: .rightMouseUp, mouseCursorPosition: loc, mouseButton: .right) {
-                event.post(tap: .cghidEventTap)
-            }
-        }
-        if releaseMiddle {
-            if let event = CGEvent(mouseEventSource: eventSource, mouseType: .otherMouseUp, mouseCursorPosition: loc, mouseButton: .center) {
-                event.post(tap: .cghidEventTap)
-            }
+
+        if let event = CGEvent(
+            mouseEventSource: eventSource,
+            mouseType: eventType,
+            mouseCursorPosition: loc,
+            mouseButton: button
+        ) {
+            event.post(tap: .cghidEventTap)
         }
     }
 
     private func currentCursorLocation() -> CGPoint {
         CGEvent(source: nil)?.location ?? .zero
+    }
+
+    private func activeDisplayBounds(containing point: CGPoint) -> CGRect {
+        var displayCount: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &displayCount)
+        if displayCount > 0 {
+            var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+            CGGetActiveDisplayList(displayCount, &displays, &displayCount)
+            for id in displays {
+                let rect = CGDisplayBounds(id)
+                if rect.contains(point) {
+                    return rect
+                }
+            }
+        }
+        return CGDisplayBounds(CGMainDisplayID())
     }
 
     private func desktopBounds() -> CGRect {

@@ -270,9 +270,7 @@ final class BridgeCoordinator: ObservableObject {
         }
 
         if let matched = profiles.first(where: { profile in
-            guard let target = profile.targetBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !target.isEmpty else { return false }
-            return target.caseInsensitiveCompare(bundleID) == .orderedSame
+            matchesTargetBundleID(bundleID, targetSpec: profile.targetBundleID)
         }) {
             if activeProfileID != matched.id {
                 // Stuck-Key Prevention: ALWAYS releaseAll() before switching active profile
@@ -291,6 +289,35 @@ final class BridgeCoordinator: ObservableObject {
         }
 
         syncEngineState()
+    }
+
+    private func matchesTargetBundleID(_ bundleID: String, targetSpec: String?) -> Bool {
+        guard !bundleID.isEmpty, let spec = targetSpec else { return false }
+        let lowerBundle = bundleID.lowercased()
+        let targets = spec
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        for target in targets {
+            if lowerBundle == target || lowerBundle.hasPrefix(target + ".") {
+                return true
+            }
+        }
+        return false
+    }
+
+    func bindForegroundAppToActiveProfile() {
+        let fg = foregroundBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fg.isEmpty, fg != Bundle.main.bundleIdentifier,
+              let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) else { return }
+        if let existing = profiles[idx].targetBundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            if !matchesTargetBundleID(fg, targetSpec: existing) {
+                profiles[idx].targetBundleID = "\(existing), \(fg)"
+            }
+        } else {
+            profiles[idx].targetBundleID = fg
+        }
+        saveProfilesAndSync()
     }
 
     // MARK: - Profile & Settings Mutations
@@ -547,6 +574,28 @@ struct DashboardView: View {
                         .tint(coordinator.manuallyPaused ? .green : .red)
                     }
                     .padding(6)
+                }
+
+                if coordinator.autoPaused && !coordinator.foregroundBundleID.isEmpty {
+                    GroupBox {
+                        HStack(spacing: 10) {
+                            Image(systemName: "pause.circle.fill")
+                                .foregroundColor(.orange)
+                            Text("Auto-Paused on \(coordinator.foregroundAppName).")
+                                .font(.caption)
+                            Spacer()
+                            Button("Link to \(coordinator.activeProfile.name)") {
+                                coordinator.bindForegroundAppToActiveProfile()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            Button("Disable Auto-Pause") {
+                                coordinator.setAutoPauseOnUnmatchedApp(false)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(4)
+                    }
                 }
 
                 // Active Profile & Auto-Switch Controls

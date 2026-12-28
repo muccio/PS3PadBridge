@@ -220,6 +220,11 @@ struct ProfileEditorView: View {
                     get: { profiles[index].autoHoldRMBOnRightStick },
                     set: { profiles[index].autoHoldRMBOnRightStick = $0; onProfilesChanged() }
                 ))
+
+                Toggle("Infinite 360° Camera Edge-Wrap (Pointer Lock & Roblox)", isOn: Binding(
+                    get: { profiles[index].cameraEdgeWrap },
+                    set: { profiles[index].cameraEdgeWrap = $0; onProfilesChanged() }
+                ))
             }
             .padding(8)
         }
@@ -306,6 +311,9 @@ struct ProfileEditorView: View {
                                 setBinding(.scrollDown, for: input, profileIndex: index)
                             }
                             Divider()
+                            Button("Center & Lock Camera (Luna Pointer Lock)") {
+                                setBinding(.recenterAndClick, for: input, profileIndex: index)
+                            }
                             Button("Esc Key") {
                                 setBinding(.key(keyCode: 53, label: "Esc"), for: input, profileIndex: index)
                             }

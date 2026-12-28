@@ -18,9 +18,12 @@ final class MappingEngine {
     private var activeMouseButtons: Set<CGMouseButton> = []
     private var prevScrollUp: Bool = false
     private var prevScrollDown: Bool = false
+    private var prevRecenterPressed: Bool = false
     private var lastScrollUpTime: TimeInterval = 0
     private var lastScrollDownTime: TimeInterval = 0
 
+    private var smoothVelX: Double = 0
+    private var smoothVelY: Double = 0
     private var mouseAccumX: Double = 0
     private var mouseAccumY: Double = 0
     private var autoRMBHeld: Bool = false
@@ -68,6 +71,9 @@ final class MappingEngine {
             self.activeMouseButtons.removeAll()
             self.prevScrollUp = false
             self.prevScrollDown = false
+            self.prevRecenterPressed = false
+            self.smoothVelX = 0
+            self.smoothVelY = 0
             self.mouseAccumX = 0
             self.mouseAccumY = 0
             self.autoRMBHeld = false
@@ -104,6 +110,8 @@ final class MappingEngine {
             injector.releaseAll()
             activeKeys.removeAll()
             activeMouseButtons.removeAll()
+            smoothVelX = 0
+            smoothVelY = 0
             mouseAccumX = 0
             mouseAccumY = 0
             autoRMBHeld = false
@@ -126,9 +134,12 @@ final class MappingEngine {
                 injector.releaseAll()
                 activeKeys.removeAll()
                 activeMouseButtons.removeAll()
+                smoothVelX = 0
+                smoothVelY = 0
                 mouseAccumX = 0
                 mouseAccumY = 0
                 autoRMBHeld = false
+                prevRecenterPressed = false
             }
             return
         }
@@ -154,11 +165,12 @@ final class MappingEngine {
             }
         }
 
-        // 2. Aggregate desired keys, mouse buttons, and scroll triggers
+        // 2. Aggregate desired keys, mouse buttons, scroll, and recenter triggers
         var desiredKeys = Set<CGKeyCode>()
         var desiredMouseButtons = Set<CGMouseButton>()
         var scrollUpHeld = false
         var scrollDownHeld = false
+        var recenterHeld = false
 
         for input in activeInputs {
             switch profile.binding(for: input) {
@@ -176,10 +188,18 @@ final class MappingEngine {
                 scrollUpHeld = true
             case .scrollDown:
                 scrollDownHeld = true
+            case .recenterAndClick:
+                recenterHeld = true
             }
         }
 
-        // 3. Right Stick -> Relative Mouse Delta with radial deadzone, curve, sensitivity, invert-Y
+        // One-shot Center & Lock Camera (re-engages Chrome Pointer Lock on Amazon Luna)
+        if recenterHeld && !prevRecenterPressed {
+            injector.centerCursorAndClick()
+        }
+        prevRecenterPressed = recenterHeld
+
+        // 3. Right Stick -> Smoothed Relative Mouse Delta with radial deadzone, curve, sensitivity, invert-Y
         let rightJitter = max(cal.rightStickX?.restJitter ?? 0.0, cal.rightStickY?.restJitter ?? 0.0)
         let rightDeadzone = max(profile.rightStickDeadzone, rightJitter + 0.03)
 
@@ -197,8 +217,13 @@ final class MappingEngine {
             let dirX = rx / mag
             let dirY = profile.invertY ? -(ry / mag) : (ry / mag)
 
-            mouseAccumX += dirX * speed
-            mouseAccumY += dirY * speed
+            // Light EMA smoothing tames jitter from budget PS3 potentiometers
+            let alpha = 0.45
+            smoothVelX = smoothVelX * (1.0 - alpha) + (dirX * speed) * alpha
+            smoothVelY = smoothVelY * (1.0 - alpha) + (dirY * speed) * alpha
+
+            mouseAccumX += smoothVelX
+            mouseAccumY += smoothVelY
 
             stepX = Int(mouseAccumX.rounded(.towardZero))
             stepY = Int(mouseAccumY.rounded(.towardZero))
@@ -206,10 +231,15 @@ final class MappingEngine {
             mouseAccumY -= Double(stepY)
 
             if profile.autoHoldRMBOnRightStick {
+                if !autoRMBHeld && profile.cameraEdgeWrap {
+                    injector.prepareForAutoRMBDrag()
+                }
                 lastRightStickActiveTime = now
                 autoRMBHeld = true
             }
         } else {
+            smoothVelX = 0
+            smoothVelY = 0
             mouseAccumX = 0
             mouseAccumY = 0
             if autoRMBHeld {
@@ -243,7 +273,12 @@ final class MappingEngine {
 
         // 6. Emit Relative Mouse Move / Drag
         if stepX != 0 || stepY != 0 {
-            injector.moveMouse(dx: Double(stepX), dy: Double(stepY))
+            injector.moveMouse(
+                dx: Double(stepX),
+                dy: Double(stepY),
+                edgeWrap: profile.cameraEdgeWrap,
+                autoRMBDrag: autoRMBHeld
+            )
         }
 
         // 7. Emit Scroll Wheel pulses on rising edge + gentle repeat while held
