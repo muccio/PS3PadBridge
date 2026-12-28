@@ -45,6 +45,7 @@ final class HIDEngine: ObservableObject {
 
     private var manager: IOHIDManager?
     private var activeDevice: IOHIDDevice?
+    private var seizedDevice: IOHIDDevice?
     private var savedCalibrations: [String: DeviceCalibration] = [:]
 
     private let stateLock = NSLock()
@@ -121,6 +122,11 @@ final class HIDEngine: ObservableObject {
         samplingTimer = nil
         uiRefreshTimer?.invalidate()
         uiRefreshTimer = nil
+
+        if let seized = seizedDevice {
+            IOHIDDeviceClose(seized, IOOptionBits(kIOHIDOptionsTypeNone))
+            seizedDevice = nil
+        }
 
         if let mgr = manager {
             IOHIDManagerUnscheduleFromRunLoop(mgr, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
@@ -315,7 +321,23 @@ final class HIDEngine: ObservableObject {
     // MARK: - IOHID Callbacks
 
     private func handleDeviceConnected(_ device: IOHIDDevice) {
+        if let prevSeized = seizedDevice, prevSeized !== device {
+            IOHIDDeviceClose(prevSeized, IOOptionBits(kIOHIDOptionsTypeNone))
+            seizedDevice = nil
+        }
+
         activeDevice = device
+
+        // Exclusively seize ONLY the matched gamepad/joystick so Chrome's Web Gamepad API
+        // and Roblox do not receive raw controller input at the same time as our CGEvent
+        // mouse/keyboard events (eliminates Fortnite dual-input mode-switching stutter).
+        var seized = false
+        if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted {
+            if IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) == kIOReturnSuccess {
+                seizedDevice = device
+                seized = true
+            }
+        }
 
         let vid = (IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? NSNumber)?.intValue ?? 0
         let pid = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue ?? 0
@@ -354,13 +376,17 @@ final class HIDEngine: ObservableObject {
             self.deviceName = name
             self.elements = discovered
             self.activeCalibration = calibration
-            self.lastRawEventSummary = "Connected: \(name)"
+            self.lastRawEventSummary = seized ? "Connected (Exclusive): \(name)" : "Connected: \(name)"
         }
     }
 
     private func handleDeviceDisconnected(_ device: IOHIDDevice) {
         if let current = activeDevice, current !== device {
             return
+        }
+        if let seized = seizedDevice, seized === device {
+            IOHIDDeviceClose(seized, IOOptionBits(kIOHIDOptionsTypeNone))
+            seizedDevice = nil
         }
         activeDevice = nil
 
