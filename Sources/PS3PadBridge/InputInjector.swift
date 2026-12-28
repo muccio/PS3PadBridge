@@ -153,9 +153,13 @@ final class InputInjector {
             mouseButton: button
         ) else { return }
 
-        // Relative Mouse Delta (essential for Chrome Pointer Lock in Amazon Luna & Roblox camera)
+        // Relative Mouse Delta (standard + unaccelerated fields):
+        // Chrome Pointer Lock with { unadjustedMovement: true } (used by Amazon Luna / Fortnite)
+        // reads eventUnacceleratedPointerMovementX/Y rather than mouseEventDeltaX/Y.
         event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
         event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
+        event.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(deltaX))
+        event.setDoubleValueField(.eventUnacceleratedPointerMovementY, value: Double(deltaY))
         event.post(tap: .cghidEventTap)
     }
 
