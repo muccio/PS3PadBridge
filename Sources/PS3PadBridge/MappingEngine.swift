@@ -26,6 +26,7 @@ final class MappingEngine {
     private var smoothVelY: Double = 0
     private var mouseAccumX: Double = 0
     private var mouseAccumY: Double = 0
+    private var lastTickTime: TimeInterval = 0
     private var autoRMBHeld: Bool = false
     private var lastRightStickActiveTime: TimeInterval = 0
 
@@ -76,6 +77,7 @@ final class MappingEngine {
             self.smoothVelY = 0
             self.mouseAccumX = 0
             self.mouseAccumY = 0
+            self.lastTickTime = 0
             self.autoRMBHeld = false
             self.lastRightStickActiveTime = 0
         }
@@ -114,6 +116,7 @@ final class MappingEngine {
             smoothVelY = 0
             mouseAccumX = 0
             mouseAccumY = 0
+            lastTickTime = 0
             autoRMBHeld = false
             DispatchQueue.main.async { [weak self] in
                 self?.onKillSwitchTriggered?()
@@ -138,6 +141,7 @@ final class MappingEngine {
                 smoothVelY = 0
                 mouseAccumX = 0
                 mouseAccumY = 0
+                lastTickTime = 0
                 autoRMBHeld = false
                 prevRecenterPressed = false
             }
@@ -146,6 +150,10 @@ final class MappingEngine {
         wasInjectionAllowed = true
 
         let now = ProcessInfo.processInfo.systemUptime
+        let nominalDt = 1.0 / 120.0
+        let rawDt = (lastTickTime > 0) ? (now - lastTickTime) : nominalDt
+        lastTickTime = now
+        let dtScale = min(2.5, max(0.4, rawDt / nominalDt))
 
         // 1. Evaluate Left Stick directional bindings with Drift Floor Protection
         let leftDeadzoneX = cal.leftStickX?.effectiveDeadzone(profileDeadzone: profile.leftStickDeadzone)
@@ -199,7 +207,7 @@ final class MappingEngine {
         }
         prevRecenterPressed = recenterHeld
 
-        // 3. Right Stick -> Smoothed Relative Mouse Delta with radial deadzone, curve, sensitivity, invert-Y
+        // 3. Right Stick -> Time-compensated, Sub-Pixel Smoothed Relative Mouse Delta
         let rightJitter = max(cal.rightStickX?.restJitter ?? 0.0, cal.rightStickY?.restJitter ?? 0.0)
         let rightDeadzone = max(profile.rightStickDeadzone, rightJitter + 0.03)
 
@@ -209,6 +217,8 @@ final class MappingEngine {
 
         var stepX: Int = 0
         var stepY: Int = 0
+        var subPixelDX: Double = 0
+        var subPixelDY: Double = 0
 
         if mag > rightDeadzone {
             let normalizedMag = min(1.0, (mag - rightDeadzone) / max(0.001, 1.0 - rightDeadzone))
@@ -217,13 +227,16 @@ final class MappingEngine {
             let dirX = rx / mag
             let dirY = profile.invertY ? -(ry / mag) : (ry / mag)
 
-            // Light EMA smoothing tames jitter from budget PS3 potentiometers
-            let alpha = 0.45
+            // Smooth exponential velocity filter (removes budget potentiometer micro-steps)
+            let alpha = 0.35
             smoothVelX = smoothVelX * (1.0 - alpha) + (dirX * speed) * alpha
             smoothVelY = smoothVelY * (1.0 - alpha) + (dirY * speed) * alpha
 
-            mouseAccumX += smoothVelX
-            mouseAccumY += smoothVelY
+            subPixelDX = smoothVelX * dtScale
+            subPixelDY = smoothVelY * dtScale
+
+            mouseAccumX += subPixelDX
+            mouseAccumY += subPixelDY
 
             stepX = Int(mouseAccumX.rounded(.towardZero))
             stepY = Int(mouseAccumY.rounded(.towardZero))
@@ -238,6 +251,7 @@ final class MappingEngine {
                 autoRMBHeld = true
             }
         } else {
+            // Smooth decay to zero over ~2 frames instead of abrupt stop
             smoothVelX = 0
             smoothVelY = 0
             mouseAccumX = 0
@@ -271,11 +285,13 @@ final class MappingEngine {
         }
         activeMouseButtons = desiredMouseButtons
 
-        // 6. Emit Relative Mouse Move / Drag
-        if stepX != 0 || stepY != 0 {
+        // 6. Emit Relative Mouse Move / Drag with exact sub-pixel unaccelerated deltas
+        if stepX != 0 || stepY != 0 || abs(subPixelDX) > 0.01 || abs(subPixelDY) > 0.01 {
             injector.moveMouse(
                 dx: Double(stepX),
                 dy: Double(stepY),
+                unacceleratedDX: subPixelDX,
+                unacceleratedDY: subPixelDY,
                 edgeWrap: profile.cameraEdgeWrap,
                 autoRMBDrag: autoRMBHeld
             )

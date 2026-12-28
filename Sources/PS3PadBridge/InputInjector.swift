@@ -10,10 +10,15 @@ final class InputInjector {
     private var rightMouseDown: Bool = false
     private var middleMouseDown: Bool = false
 
+    private var cachedDisplays: [CGRect] = []
+    private var cachedDesktopBounds: CGRect = .zero
+    private var lastDisplayRefresh: TimeInterval = 0
+
     init() {
         let source = CGEventSource(stateID: .hidSystemState)
         source?.localEventsSuppressionInterval = 0.0
         self.eventSource = source
+        refreshDisplayCacheIfNeeded(force: true)
     }
 
     func setKey(_ keyCode: CGKeyCode, down: Bool) {
@@ -62,6 +67,7 @@ final class InputInjector {
     /// Warps the cursor to the center of the active display and performs a quick left click
     /// to re-engage Chrome Pointer Lock (e.g. Amazon Luna / Fortnite) with one controller press.
     func centerCursorAndClick() {
+        refreshDisplayCacheIfNeeded(force: true)
         let bounds = activeDisplayBounds(containing: currentCursorLocation())
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         CGWarpMouseCursorPosition(center)
@@ -79,10 +85,19 @@ final class InputInjector {
         }
     }
 
-    func moveMouse(dx: Double, dy: Double, edgeWrap: Bool = true, autoRMBDrag: Bool = false) {
+    func moveMouse(
+        dx: Double,
+        dy: Double,
+        unacceleratedDX: Double? = nil,
+        unacceleratedDY: Double? = nil,
+        edgeWrap: Bool = true,
+        autoRMBDrag: Bool = false
+    ) {
         let deltaX = Int64(dx.rounded())
         let deltaY = Int64(dy.rounded())
-        guard deltaX != 0 || deltaY != 0 else { return }
+        let rawDX = unacceleratedDX ?? dx
+        let rawDY = unacceleratedDY ?? dy
+        guard deltaX != 0 || deltaY != 0 || abs(rawDX) > 0.01 || abs(rawDY) > 0.01 else { return }
 
         lock.lock()
         let isLeft = leftMouseDown
@@ -90,9 +105,10 @@ final class InputInjector {
         let isMiddle = middleMouseDown
         lock.unlock()
 
+        refreshDisplayCacheIfNeeded(force: false)
         var current = currentCursorLocation()
         let activeBounds = activeDisplayBounds(containing: current)
-        let allBounds = desktopBounds()
+        let allBounds = cachedDesktopBounds
 
         var nextX = current.x + Double(deltaX)
         var nextY = current.y + Double(deltaY)
@@ -153,13 +169,13 @@ final class InputInjector {
             mouseButton: button
         ) else { return }
 
-        // Relative Mouse Delta (standard + unaccelerated fields):
-        // Chrome Pointer Lock with { unadjustedMovement: true } (used by Amazon Luna / Fortnite)
-        // reads eventUnacceleratedPointerMovementX/Y rather than mouseEventDeltaX/Y.
+        // Relative Mouse Delta (standard + sub-pixel unaccelerated fields):
+        // Chrome Pointer Lock with { unadjustedMovement: true } (Amazon Luna / Fortnite)
+        // reads eventUnacceleratedPointerMovementX/Y as floating-point doubles.
         event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
         event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
-        event.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(deltaX))
-        event.setDoubleValueField(.eventUnacceleratedPointerMovementY, value: Double(deltaY))
+        event.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: rawDX)
+        event.setDoubleValueField(.eventUnacceleratedPointerMovementY, value: rawDY)
         event.post(tap: .cghidEventTap)
     }
 
@@ -226,35 +242,37 @@ final class InputInjector {
         CGEvent(source: nil)?.location ?? .zero
     }
 
-    private func activeDisplayBounds(containing point: CGPoint) -> CGRect {
-        var displayCount: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &displayCount)
-        if displayCount > 0 {
-            var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
-            CGGetActiveDisplayList(displayCount, &displays, &displayCount)
-            for id in displays {
-                let rect = CGDisplayBounds(id)
-                if rect.contains(point) {
-                    return rect
-                }
-            }
-        }
-        return CGDisplayBounds(CGMainDisplayID())
-    }
+    private func refreshDisplayCacheIfNeeded(force: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || cachedDisplays.isEmpty || (now - lastDisplayRefresh >= 2.0) else { return }
+        lastDisplayRefresh = now
 
-    private func desktopBounds() -> CGRect {
         var displayCount: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &displayCount)
         if displayCount == 0 {
-            return CGDisplayBounds(CGMainDisplayID())
+            let mainRect = CGDisplayBounds(CGMainDisplayID())
+            cachedDisplays = [mainRect]
+            cachedDesktopBounds = mainRect
+            return
         }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
         CGGetActiveDisplayList(displayCount, &displays, &displayCount)
-        var unionRect = CGDisplayBounds(displays[0])
-        for id in displays.dropFirst() {
-            unionRect = unionRect.union(CGDisplayBounds(id))
+        let rects = displays.map { CGDisplayBounds($0) }
+        cachedDisplays = rects
+        var unionRect = rects[0]
+        for r in rects.dropFirst() {
+            unionRect = unionRect.union(r)
         }
-        return unionRect
+        cachedDesktopBounds = unionRect
+    }
+
+    private func activeDisplayBounds(containing point: CGPoint) -> CGRect {
+        for rect in cachedDisplays {
+            if rect.contains(point) {
+                return rect
+            }
+        }
+        return cachedDisplays.first ?? CGDisplayBounds(CGMainDisplayID())
     }
 
     private func modifierFlagsLocked() -> CGEventFlags {
